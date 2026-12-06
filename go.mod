@@ -9,7 +9,4 @@ require (
 	golang.org/x/term v0.41.0
 )
 
-require (
-	github.com/wkqco33/tcamviewer v0.2.1
-	golang.org/x/sys v0.48.0 // indirect
-)
+require golang.org/x/sys v0.48.0 // indirect

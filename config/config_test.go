@@ -1,6 +1,8 @@
 package config
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -27,9 +29,6 @@ func TestDefaultConfig(t *testing.T) {
 	}
 	if cfg.Find.Limit != 20 {
 		t.Errorf("expected Find.Limit 20, got %d", cfg.Find.Limit)
-	}
-	if cfg.Play.Loop != false {
-		t.Errorf("expected Play.Loop false, got %v", cfg.Play.Loop)
 	}
 }
 
@@ -74,7 +73,6 @@ func TestSaveAndLoad(t *testing.T) {
 	cfg.Color = "256"
 	cfg.AI.Model = "custom-vision"
 	cfg.Find.Limit = 50
-	cfg.Play.Loop = true
 
 	if err := cfg.SaveTo(p); err != nil {
 		t.Fatalf("SaveTo failed: %v", err)
@@ -97,9 +95,6 @@ func TestSaveAndLoad(t *testing.T) {
 	if loaded.Find.Limit != 50 {
 		t.Errorf("expected Find.Limit 50, got %d", loaded.Find.Limit)
 	}
-	if !loaded.Play.Loop {
-		t.Errorf("expected Play.Loop true, got false")
-	}
 }
 
 func TestDefaultSaveAndLoad(t *testing.T) {
@@ -118,6 +113,43 @@ func TestDefaultSaveAndLoad(t *testing.T) {
 	}
 	if loaded.Width != 80 {
 		t.Errorf("expected Width 80, got %d", loaded.Width)
+	}
+}
+
+func TestLoadLegacyPlayConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"width": 80, "play": {"loop": true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Width != 80 || cfg.Color != "truecolor" {
+		t.Fatalf("expected saved width and default color, got %+v", cfg)
+	}
+	if err := cfg.SaveTo(path); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved map[string]json.RawMessage
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := saved["play"]; ok {
+		t.Error("saved config still contains the removed play field")
+	}
+	for _, key := range []string{"play.loop", "play_loop", "loop"} {
+		if _, err := cfg.Get(key); err == nil {
+			t.Errorf("Get(%q) accepted a removed key", key)
+		}
+		if err := cfg.Set(key, "true"); err == nil {
+			t.Errorf("Set(%q) accepted a removed key", key)
+		}
 	}
 }
 
@@ -202,14 +234,6 @@ func TestGetAndSet(t *testing.T) {
 	}
 	if err := cfg.Set("find.limit", "0"); err == nil {
 		t.Errorf("expected error setting limit 0")
-	}
-
-	// play.loop & aliases
-	if err := cfg.Set("play.loop", "true"); err != nil {
-		t.Fatalf("Set play.loop failed: %v", err)
-	}
-	if val, err := cfg.Get("loop"); err != nil || val != "true" {
-		t.Errorf("Get loop = %q, want 'true'", val)
 	}
 
 	// unknown key

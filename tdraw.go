@@ -36,6 +36,12 @@ func DrawFile(w io.Writer, path string, opts Options) error {
 
 // Draw는 image.Image를 w에 렌더링한다.
 func Draw(w io.Writer, img image.Image, opts Options) {
+	targetW, targetH := targetSize(opts)
+	resized := imgutil.Resize(img, targetW, targetH)
+	render.Render(w, resized, opts.ColorMode)
+}
+
+func targetSize(opts Options) (int, int) {
 	targetW := opts.Width
 	targetH := opts.Height
 
@@ -47,34 +53,18 @@ func Draw(w io.Writer, img image.Image, opts Options) {
 		targetH = targetW * 4
 	}
 
-	resized := imgutil.Resize(img, targetW, targetH)
-	render.Render(w, resized, opts.ColorMode)
+	return targetW, targetH
 }
 
 // PlayGIFFile은 GIF 파일을 w에 애니메이션으로 무한 반복 재생한다.
 // ctx가 취소되면 재생을 멈춘다.
 func PlayGIFFile(ctx context.Context, w io.Writer, path string, opts Options) error {
-	anim, err := imgutil.LoadGIF(path)
+	targetW, targetH := targetSize(opts)
+	anim, err := imgutil.LoadResizedGIF(ctx, path, targetW, targetH)
 	if err != nil {
 		return err
 	}
-
-	targetW := opts.Width
-	targetH := opts.Height
-	if targetW <= 0 {
-		cols, _ := render.TermSize()
-		targetW = cols
-	}
-	if targetH <= 0 {
-		targetH = targetW * 4
-	}
-
-	frames := make([]image.Image, len(anim.Frames))
-	for i, f := range anim.Frames {
-		frames[i] = imgutil.Resize(f, targetW, targetH)
-	}
-
-	render.PlayGIF(ctx, w, frames, anim.Delays, opts.ColorMode)
+	render.PlayGIF(ctx, w, anim.Frames, anim.Delays, opts.ColorMode)
 	return nil
 }
 

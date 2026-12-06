@@ -33,11 +33,10 @@ func TermSize() (cols, rows int) {
 // Render는 img를 터미널에 half-block 방식으로 출력한다.
 // img의 높이는 반드시 짝수여야 한다.
 func Render(w io.Writer, img image.Image, mode ColorMode) {
-	fmt.Fprint(w, RenderString(img, mode))
+	io.WriteString(w, RenderString(img, mode))
 }
 
 // RenderString은 img를 half-block 방식으로 변환한 문자열을 반환한다.
-// 행 수만큼 \n으로 끝나며, 애니메이션 재생 시 프레임을 미리 캐싱하는 데 쓴다.
 //
 // 핫루프이므로 픽셀당 fmt.Sprintf/인터페이스 할당을 피한다. img가 *image.RGBA이면
 // RGBAAt로 직접 접근하고(빠른 경로), ANSI 시퀀스는 strings.Builder에 바로 쓴다.
@@ -47,9 +46,7 @@ func RenderString(img image.Image, mode ColorMode) string {
 	height := bounds.Dy()
 
 	var sb strings.Builder
-	// 픽셀당 색 시퀀스(최대 ~40B) + 반블록 문자, 행마다 리셋. 대략치로 사전 할당.
-	rows := height / 2
-	sb.Grow(rows * (width*44 + 8))
+	sb.Grow(frameBufferSize(width, height/2, mode))
 
 	rgba, fast := img.(*image.RGBA)
 
@@ -82,37 +79,57 @@ func RenderString(img image.Image, mode ColorMode) string {
 	return sb.String()
 }
 
+func frameBufferSize(width, rows int, mode ColorMode) int {
+	// Two SGR sequences and one three-byte half-block per cell, plus a per-row reset.
+	bytesPerCell := 25
+	if mode == ColorTruecolor {
+		bytesPerCell = 41
+	}
+	return rows * (width*bytesPerCell + 5)
+}
+
 // PlayGIF는 합성된 프레임들을 커서 이동 기반으로 무한 반복 재생한다.
 // 프레임은 모두 동일한 크기여야 하며, ctx가 취소되면(Ctrl+C 등) 재생을 멈춘다.
 func PlayGIF(ctx context.Context, w io.Writer, frames []image.Image, delays []time.Duration, mode ColorMode) {
-	if len(frames) == 0 {
+	if len(frames) == 0 || ctx.Err() != nil {
 		return
 	}
 
-	// 프레임을 미리 문자열로 렌더링해 재생 중 CPU 부담을 줄인다.
-	strs := make([]string, len(frames))
-	for i, f := range frames {
-		strs[i] = RenderString(f, mode)
-	}
-	// 프레임 높이(터미널 행 수): half-block이므로 픽셀 높이/2
-	rows := frames[0].Bounds().Dy() / 2
+	// Render on demand and cap the estimated footprint of cached ANSI buffers.
+	const cacheBudget = 8 << 20
+	bounds := frames[0].Bounds()
+	rows := bounds.Dy() / 2
+	bufferSize := max(frameBufferSize(bounds.Dx(), rows, mode), 1)
+	cache := make([]string, min(len(frames), cacheBudget/bufferSize))
+	cursorUp := fmt.Sprintf("\033[%dA", rows)
 
-	if _, err := fmt.Fprint(w, "\033[?25l"); err != nil { // 커서 숨김
+	if _, err := io.WriteString(w, "\033[?25l"); err != nil {
 		return
 	}
-	defer fmt.Fprint(w, "\033[?25h") // 종료 시 커서 복원
+	defer io.WriteString(w, "\033[?25h")
 
 	first := true
 	for {
-		for i, s := range strs {
+		for i, frame := range frames {
+			if ctx.Err() != nil {
+				return
+			}
+			var s string
+			if i < len(cache) {
+				if cache[i] == "" {
+					cache[i] = RenderString(frame, mode)
+				}
+				s = cache[i]
+			} else {
+				s = RenderString(frame, mode)
+			}
 			if !first {
-				// 커서를 프레임 맨 위로. Write 실패(파이프 끊김 등) 시 정상 종료.
-				if _, err := fmt.Fprintf(w, "\033[%dA", rows); err != nil {
+				if _, err := io.WriteString(w, cursorUp); err != nil {
 					return
 				}
 			}
 			first = false
-			if _, err := fmt.Fprint(w, s); err != nil {
+			if _, err := io.WriteString(w, s); err != nil {
 				return
 			}
 

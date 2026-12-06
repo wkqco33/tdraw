@@ -4,6 +4,7 @@ package imgindex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,11 @@ import (
 
 	"github.com/wkqco33/tdraw/vision"
 )
+
+const descriptionPrompt = "이 이미지를 한 문장으로 설명해줘. 보이는 주요 객체, 장면, 문서 종류를 포함하고 설명만 출력해줘."
+
+// ErrInvalidIndex indicates that a saved index is not readable as index JSON.
+var ErrInvalidIndex = errors.New("인덱스 JSON 해석 실패")
 
 // Entry is one indexed image.
 type Entry struct {
@@ -31,10 +37,19 @@ type Index struct {
 
 // Build scans root and asks the Vision model for one concise description per image.
 func Build(ctx context.Context, root string, client vision.Completer, model string, progress func(string)) (*Index, error) {
+	return build(ctx, root, func(path string) (Entry, error) {
+		return describeImage(ctx, client, model, path, progress)
+	})
+}
+
+func build(ctx context.Context, root string, describe func(string) (Entry, error)) (*Index, error) {
 	idx := &Index{Version: 1, Root: root}
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if d.IsDir() {
 			if d.Name() == ".tdraw" {
@@ -46,94 +61,123 @@ func Build(ctx context.Context, root string, client vision.Completer, model stri
 			return nil
 		}
 
-		info, err := loadImage(path)
+		entry, err := describe(path)
 		if err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
-		if progress != nil {
-			progress(path)
-		}
-		description, err := vision.AskFile(ctx, client, model, path,
-			"이 이미지를 한 문장으로 설명해줘. 보이는 주요 객체, 장면, 문서 종류를 포함하고 설명만 출력해줘.")
-		if err != nil {
-			return err
-		}
-		idx.Entries = append(idx.Entries, Entry{
-			Path:        path,
-			Format:      info.Format,
-			Width:       info.Width,
-			Height:      info.Height,
-			Description: strings.TrimSpace(description),
-		})
+		idx.Entries = append(idx.Entries, entry)
 		return nil
 	})
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	sort.Slice(idx.Entries, func(i, j int) bool { return idx.Entries[i].Path < idx.Entries[j].Path })
 	return idx, nil
 }
 
+func describeImage(ctx context.Context, client vision.Completer, model, path string, progress func(string)) (Entry, error) {
+	info, err := loadImage(path)
+	if err != nil {
+		return Entry{}, err
+	}
+	if progress != nil {
+		progress(path)
+	}
+	description, err := vision.AskFile(ctx, client, model, path, descriptionPrompt)
+	if err != nil {
+		return Entry{}, err
+	}
+	return Entry{
+		Path: path, Format: info.Format, Width: info.Width, Height: info.Height,
+		Description: strings.TrimSpace(description),
+	}, nil
+}
+
 // Save writes an index as indented JSON and creates its parent directory.
 func (idx *Index) Save(path string) error {
+	return saveIndex(path, idx)
+}
+
+func saveIndex(path string, idx any) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(idx, "", "  ")
+	path, err := indexDestination(path)
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
-	return os.WriteFile(path, data, 0600)
+	file, err := os.CreateTemp(filepath.Dir(path), ".tdraw-index-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	defer file.Close()
+
+	encoder := json.NewEncoder(file)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(idx); err != nil {
+		return fmt.Errorf("인덱스 JSON 쓰기 실패: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		return fmt.Errorf("인덱스 동기화 실패: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("인덱스 파일 닫기 실패: %w", err)
+	}
+	return os.Rename(file.Name(), path)
+}
+
+func indexDestination(path string) (string, error) {
+	for range 40 {
+		info, err := os.Lstat(path)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			return path, nil
+		case err != nil:
+			return "", err
+		case info.Mode().IsRegular():
+			return path, nil
+		case info.Mode()&os.ModeSymlink == 0:
+			return "", fmt.Errorf("인덱스 저장 경로가 일반 파일이 아닙니다: %s", path)
+		}
+
+		target, err := os.Readlink(path)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(target) {
+			dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+			if err != nil {
+				return "", err
+			}
+			target = dir + string(filepath.Separator) + target
+		}
+		path = target
+	}
+	return "", fmt.Errorf("인덱스 저장 경로의 심볼릭 링크를 해석할 수 없습니다: %s", path)
 }
 
 // Load reads an index from disk.
 func Load(path string) (*Index, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
 	var idx Index
-	if err := json.Unmarshal(data, &idx); err != nil {
-		return nil, fmt.Errorf("인덱스 JSON 해석 실패: %w", err)
+	if err := readIndex(path, &idx); err != nil {
+		return nil, err
 	}
 	return &idx, nil
 }
 
-// Search returns entries ranked by simple local token matching.
-func (idx *Index) Search(query string, limit int) []Entry {
-	terms := strings.Fields(strings.ToLower(query))
-	type scored struct {
-		entry Entry
-		score int
+func readIndex(path string, value any) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
 	}
-	results := make([]scored, 0, len(idx.Entries))
-	for _, entry := range idx.Entries {
-		text := strings.ToLower(entry.Path + " " + entry.Description)
-		score := 0
-		for _, term := range terms {
-			if strings.Contains(text, term) {
-				score++
-			}
-		}
-		if score > 0 {
-			results = append(results, scored{entry: entry, score: score})
-		}
+	if err := json.Unmarshal(data, value); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidIndex, err)
 	}
-	sort.SliceStable(results, func(i, j int) bool {
-		if results[i].score != results[j].score {
-			return results[i].score > results[j].score
-		}
-		return results[i].entry.Path < results[j].entry.Path
-	})
-	if limit > 0 && len(results) > limit {
-		results = results[:limit]
-	}
-	out := make([]Entry, len(results))
-	for i, result := range results {
-		out[i] = result.entry
-	}
-	return out
+	return nil
 }
 
 func isImagePath(path string) bool {

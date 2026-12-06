@@ -13,10 +13,6 @@ vars:
   BINDIR:
     sh: echo "${HOME}/.local/bin"
   PLATFORMS: linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64
-  # 낮은 glibc(Ubuntu 20.04+)용 컨테이너 빌드 이미지
-  PORTABLE_IMAGE: tdraw-portable:20.04
-  PORTABLE_GO_VERSION: '1.27.1'
-  PORTABLE_DIR: dist/portable
 
 tasks:
   default:
@@ -25,87 +21,19 @@ tasks:
       - task: build
 
   build:
-    desc: 현재 플랫폼용 기본 바이너리 빌드 (Linux는 비디오 재생 포함)
-    cmds:
-      - |
-        if [ "$(go env GOOS)" = "linux" ]; then
-          task build:video
-        else
-          task build:plain
-        fi
-
-  build:plain:
-    desc: 현재 플랫폼용 순수 Go 바이너리 빌드 (비디오 재생 미포함)
+    desc: 현재 플랫폼용 순수 Go 바이너리 빌드
     cmds:
       - "CGO_ENABLED=0 {{.GO}} build {{.GOFLAGS}} -ldflags \"{{.LDFLAGS}}\" -o {{.BIN}} ./cmd/tdraw"
 
-  setup:video:
-    desc: pkg.go.dev tcamviewer 모듈과 네이티브 코어 라이브러리 확인
+  build:plain:
+    desc: build 태스크 별칭 (하위 호환용)
     cmds:
-      - "GOWORK=off {{.GO}} mod download github.com/wkqco33/tcamviewer"
-      - |
-        lib_dir="${TCAMVIEWER_LIB_DIR:-../tcamviewer/build}"
-        if [ ! -f "$lib_dir/libtcamviewer.so" ] && [ ! -f "$lib_dir/libtcamviewer.a" ]; then
-          echo "libtcamviewer.so 또는 libtcamviewer.a가 없습니다: $lib_dir" >&2
-          echo "네이티브 코어를 빌드한 뒤 TCAMVIEWER_LIB_DIR로 경로를 지정하세요." >&2
-          exit 1
-        fi
-        # 코어 .so가 요구하는 libav* 버전이 이 시스템에 있는지 확인한다.
-        # 다른 FFmpeg 메이저로 빌드된 코어는 빌드에 성공하고 실행 시에만
-        # 실패하므로 여기서 먼저 걸러낸다.
-        if [ -f "$lib_dir/libtcamviewer.so" ] && command -v ldd >/dev/null 2>&1; then
-          missing="$(ldd "$lib_dir/libtcamviewer.so" 2>/dev/null | awk '/not found/ {print $1}' | tr '\n' ' ')"
-          if [ -n "$missing" ]; then
-            echo "libtcamviewer.so가 이 시스템에 없는 라이브러리를 요구합니다: $missing" >&2
-            echo "시스템 FFmpeg 개발 라이브러리로 코어를 다시 빌드하세요" >&2
-            echo "  cd ../tcamviewer && cmake -B build -S . && cmake --build build --target tcamviewer" >&2
-            exit 1
-          fi
-        fi
-
-  build:video:
-    desc: pkg.go.dev tcamviewer 모듈과 네이티브 코어로 비디오 포함 빌드
-    deps: [setup:video]
-    cmds:
-      - |
-        lib_dir="$(cd "${TCAMVIEWER_LIB_DIR:-../tcamviewer/build}" && pwd)"
-        export GOWORK=off CGO_ENABLED=1
-        export CGO_LDFLAGS="${CGO_LDFLAGS:+$CGO_LDFLAGS }-L${lib_dir} -Wl,-rpath,${lib_dir}"
-        {{.GO}} build -tags tcamviewer {{.GOFLAGS}} -ldflags "{{.LDFLAGS}}" -o {{.BIN}} ./cmd/tdraw
-
-  build:video:portable:
-    desc: 낮은 glibc(Ubuntu 20.04+/Debian 11+)용 비디오 빌드. 컨테이너에서 정적 FFmpeg + 코어를 링크해 런타임 FFmpeg 없이 동작하는 단일 바이너리를 만든다
-    cmds:
-      - >-
-        docker build --build-arg GO_VERSION={{.PORTABLE_GO_VERSION}}
-        -t {{.PORTABLE_IMAGE}} -f docker/portable.Dockerfile docker
-      - |
-        core_dir="$(cd "${TCAMVIEWER_DIR:-../tcamviewer}" && pwd)"
-        docker run --rm \
-          -v "$PWD":/w/tdraw \
-          -v "$core_dir":/w/tcamviewer \
-          -v tdraw-portable-ffmpeg:/w/ffmpeg \
-          -v tdraw-portable-gomod:/root/go \
-          -e VERSION={{.VERSION}} \
-          -e HOST_UID=$(id -u) -e HOST_GID=$(id -g) \
-          {{.PORTABLE_IMAGE}} bash /w/tdraw/scripts/build_portable.sh
-        (cd {{.PORTABLE_DIR}} && sha256sum tdraw > tdraw.sha256)
-        ls -lh {{.PORTABLE_DIR}}/
+      - task: build
 
   test:
     desc: 테스트 실행
     cmds:
       - "{{.GO}} test ./... -v"
-
-  test:video:
-    desc: pkg.go.dev tcamviewer 모듈 연동 테스트 실행
-    deps: [setup:video]
-    cmds:
-      - |
-        lib_dir="$(cd "${TCAMVIEWER_LIB_DIR:-../tcamviewer/build}" && pwd)"
-        export GOWORK=off CGO_ENABLED=1
-        export CGO_LDFLAGS="${CGO_LDFLAGS:+$CGO_LDFLAGS }-L${lib_dir} -Wl,-rpath,${lib_dir}"
-        {{.GO}} test -tags tcamviewer ./... -v
 
   fmt:
     desc: 코드 포맷
@@ -123,7 +51,7 @@ tasks:
       - task: release
 
   release:
-    desc: 플랫폼별 순수 Go 아카이브와 SHA-256 체크섬을 dist/ 에 생성 (Linux 파일명에 _plain 표시)
+    desc: 플랫폼별 순수 Go 아카이브와 SHA-256 체크섬을 dist/ 에 생성
     deps: [clean-dist]
     cmds:
       - mkdir -p {{.DISTDIR}}
@@ -139,11 +67,7 @@ tasks:
           fi
 
           binary="{{.DISTDIR}}/$binary_name"
-          suffix=""
-          if [ "$os" = "linux" ]; then
-            suffix="_plain"
-          fi
-          archive="{{.DISTDIR}}/{{.BIN}}${suffix}_${os}_${arch}${archive_ext}"
+          archive="{{.DISTDIR}}/{{.BIN}}_${os}_${arch}${archive_ext}"
           echo "빌드: $archive"
           CGO_ENABLED=0 GOOS=$os GOARCH=$arch {{.GO}} build {{.GOFLAGS}} -ldflags "{{.LDFLAGS}}" -o "$binary" ./cmd/tdraw
 
@@ -158,27 +82,31 @@ tasks:
           (cd "{{.DISTDIR}}" && sha256sum "$(basename "$archive")" > "$(basename "$archive").sha256")
           rm -f "$binary"
         done
+      - task: release:verify
       - 'echo "완료: {{.DISTDIR}}/"'
       - ls -lh {{.DISTDIR}}/
 
-  release:video:
-    desc: Linux 기본 비디오 재생 아카이브와 호환용 _video 아카이브 생성 (tcamviewer 코어 빌드 필요)
+  release:verify:
+    desc: 플랫폼별 릴리스 아카이브 파일명과 SHA-256 체크섬 검증
+    dir: '{{.DISTDIR}}'
     cmds:
-      - mkdir -p {{.DISTDIR}}
       - |
-        test "$(go env GOOS)" = "linux"
-        task build:video
-        arch=$(go env GOARCH)
-        archive="{{.DISTDIR}}/{{.BIN}}_linux_${arch}.tar.gz"
-        legacy_archive="{{.DISTDIR}}/{{.BIN}}_video_linux_${arch}.tar.gz"
-        tar -czf "$archive" {{.BIN}}
-        cp {{.BIN}} {{.BIN}}-video
-        tar -czf "$legacy_archive" {{.BIN}} {{.BIN}}-video
-        rm -f {{.BIN}}-video
-        (cd "{{.DISTDIR}}" && sha256sum "$(basename "$archive")" > "$(basename "$archive").sha256")
-        (cd "{{.DISTDIR}}" && sha256sum "$(basename "$legacy_archive")" > "$(basename "$legacy_archive").sha256")
-        echo "완료: $archive, $legacy_archive"
-        ls -lh {{.DISTDIR}}/
+        for platform in {{.PLATFORMS}}; do
+          os=${platform%/*}
+          arch=${platform#*/}
+          archive_ext=".tar.gz"
+          if [ "$os" = "windows" ]; then
+            archive_ext=".zip"
+          fi
+
+          archive="{{.BIN}}_${os}_${arch}${archive_ext}"
+          computed=$(sha256sum "$archive")
+          recorded=$(cat "$archive.sha256")
+          if [ "$computed" != "$recorded" ]; then
+            echo "Checksum mismatch: $archive" >&2
+            exit 1
+          fi
+        done
 
   install:
     desc: "~/.local/bin 에 바이너리 설치 (Unix 전용)"

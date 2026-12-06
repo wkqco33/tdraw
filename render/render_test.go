@@ -1,11 +1,46 @@
 package render
 
 import (
+	"context"
 	"image"
 	"image/color"
+	"io"
 	"strings"
 	"testing"
 )
+
+type unrenderableFrame struct{ image.Image }
+
+func (unrenderableFrame) At(int, int) color.Color {
+	panic("a later frame was rendered before playback reached it")
+}
+
+func TestPlayGIFStopsBeforeRenderingUnusedFrames(t *testing.T) {
+	frame := newSolidImage(2, 2, color.RGBA{A: 255})
+	frames := []image.Image{frame, unrenderableFrame{frame}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var output strings.Builder
+	writer := cancelAfterFrame{Writer: &output, cancel: cancel}
+	PlayGIF(ctx, writer, frames, nil, ColorTruecolor)
+	if got := output.String(); !strings.Contains(got, "▀") || !strings.HasSuffix(got, "\033[?25h") {
+		t.Errorf("first frame or cursor restore missing: %q", got)
+	}
+}
+
+type cancelAfterFrame struct {
+	io.Writer
+	cancel context.CancelFunc
+}
+
+func (w cancelAfterFrame) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if strings.Contains(string(p), "▀") {
+		w.cancel()
+	}
+	return n, err
+}
 
 // newSolidImage는 w×h 단색 이미지를 반환한다.
 func newSolidImage(w, h int, c color.RGBA) image.Image {

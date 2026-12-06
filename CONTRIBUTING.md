@@ -38,8 +38,7 @@ task test
 
 | 명령 | 설명 |
 | :--- | :--- |
-| `task build` | 기본 바이너리 빌드 (비디오 제외) |
-| `task build:video` | 비디오 재생(`tcamviewer`) 포함 빌드 (CGO/FFmpeg 필요) |
+| `task build` | 현재 플랫폼용 순수 Go 바이너리 빌드 |
 | `task test` | 전체 단위 테스트 실행 |
 | `task fmt` | `gofmt` 코드 포맷팅 |
 | `task vet` | `go vet` 정적 분석 |

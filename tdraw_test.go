@@ -3,6 +3,7 @@ package tdraw
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/color"
 	"image/gif"
@@ -98,13 +99,22 @@ func TestPlayGIFFile_NotFound(t *testing.T) {
 }
 
 func TestPlayGIFFile_Cancelled(t *testing.T) {
-	// Write dummy PNG as fake GIF to test decode error
-	path := writeTempPNG(t, 4, 4)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel()
-
+	path := writeTempGIF(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
 	var buf bytes.Buffer
-	err := PlayGIFFile(ctx, &buf, path, Options{})
+	if err := PlayGIFFile(ctx, &buf, path, Options{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected pre-canceled playback to return context.Canceled, got %v", err)
+	}
+	if buf.Len() != 0 {
+		t.Fatal("pre-canceled playback wrote terminal output")
+	}
+}
+
+func TestPlayGIFFile_InvalidGIF(t *testing.T) {
+	path := writeTempPNG(t, 4, 4)
+	var buf bytes.Buffer
+	err := PlayGIFFile(context.Background(), &buf, path, Options{})
 	if err == nil {
 		t.Fatal("expected error when decoding non-GIF as GIF")
 	}
@@ -134,19 +144,32 @@ func writeTempGIF(t *testing.T) string {
 
 func TestPlayGIFFile_Valid(t *testing.T) {
 	path := writeTempGIF(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	var buf bytes.Buffer
-	err := PlayGIFFile(ctx, &buf, path, Options{
+	w := &gifFrameWriter{cancel: cancel}
+	err := PlayGIFFile(ctx, w, path, Options{
 		Width: 4,
 	})
 	if err != nil {
 		t.Fatalf("PlayGIFFile failed: %v", err)
 	}
-	if buf.Len() == 0 {
-		t.Fatal("expected output from PlayGIFFile")
+	if !w.wroteFrame {
+		t.Fatal("expected a rendered frame from PlayGIFFile")
 	}
+}
+
+type gifFrameWriter struct {
+	cancel     context.CancelFunc
+	wroteFrame bool
+}
+
+func (w *gifFrameWriter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("▀")) {
+		w.wroteFrame = true
+		w.cancel()
+	}
+	return len(p), nil
 }
 
 func TestTermSize(t *testing.T) {

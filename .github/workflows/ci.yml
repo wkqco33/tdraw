@@ -7,6 +7,12 @@ on:
   pull_request:
     branches: ["**"]
 
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: '0'
+
 jobs:
   test:
     name: Test (${{ matrix.os }})
@@ -22,7 +28,7 @@ jobs:
       - name: Go 설치
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod  # go.mod의 go 지시어(1.26.1) 기준 설치
+          go-version: '1.26.11'
           cache: true
 
       - name: Task 설치
@@ -35,7 +41,7 @@ jobs:
         run: go mod download
 
       - name: 빌드
-        run: task build:plain
+        run: task build
 
       - name: 테스트
         run: task test
@@ -47,49 +53,6 @@ jobs:
         if: runner.os == 'Linux'
         run: test -z "$(gofmt -l .)"
 
-  test-video:
-    name: Test (video integration, linux)
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: tcamviewer 체크아웃
-        uses: actions/checkout@v4
-        with:
-          repository: wkqco33/tcamviewer
-          ref: 6706e9547364949a14ffd7070f69e00d37e3e250
-          path: tcamviewer
-          submodules: recursive  # third_party/wcppcli 필요
-
-      - name: FFmpeg 개발 라이브러리 설치
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libavcodec-dev libavformat-dev libswscale-dev libavutil-dev
-
-      - name: Go 설치
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Task 설치
-        shell: bash
-        run: |
-          go install github.com/go-task/task/v3/cmd/task@v3.54.0
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-
-      - name: 의존성 다운로드
-        run: go mod download
-
-      - name: tcamviewer 코어 빌드
-        run: |
-          cmake -S tcamviewer -B tcamviewer/build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-          cmake --build tcamviewer/build --parallel
-
-      - name: Linux 기본 빌드 및 비디오 연동 테스트
-        env:
-          TCAMVIEWER_LIB_DIR: ./tcamviewer/build
-        run: |
-          task build
-          task test:video
+      - name: 릴리스 아카이브 생성 및 검증
+        if: runner.os == 'Linux'
+        run: task release

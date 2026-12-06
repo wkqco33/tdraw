@@ -3,8 +3,7 @@
 원격 접속(SSH 등) 환경처럼 터미널만 사용 가능한 상황에서 이미지를 확인하기 위한 CLI 뷰어.
 
 Unicode half-block(`▀`)과 ANSI 24-bit 컬러를 이용해 터미널에 이미지를 출력한다.
-GIF는 애니메이션으로 재생되고, 비디오 파일(MP4/MKV 등)은 `play` 명령으로 터미널에서
-재생할 수 있다.
+GIF는 애니메이션으로 재생한다.
 
 CLI로 직접 사용하거나, Go 라이브러리로 임포트해 사용할 수 있다.
 
@@ -20,7 +19,6 @@ go install github.com/wkqco33/tdraw/cmd/tdraw@latest
 # 소스에서 클론
 git clone https://github.com/wkqco33/tdraw
 cd tdraw
-# Linux에서 비디오 포함 기본 빌드에는 tcamviewer 코어 및 FFmpeg 개발 라이브러리가 필요하다.
 task build
 ```
 
@@ -28,27 +26,19 @@ task build
 
 | 태스크 | 설명 |
 | ------ | ---- |
-| `task build` | 현재 플랫폼용 기본 빌드 (Linux는 비디오 재생 포함) |
-| `task build:plain` | 순수 Go 빌드 (비디오 재생 미포함) |
-| `task build:video` | 비디오 재생(tcamviewer) 포함 빌드 |
-| `task build:video:portable` | 낮은 glibc(Ubuntu 20.04+/Debian 11+)용 자체 포함 비디오 빌드 (Docker) |
+| `task build` | 현재 플랫폼용 순수 Go 빌드 |
 | `task test` | 테스트 실행 |
 | `task release` | 순수 Go 플랫폼별 아카이브와 SHA-256 체크섬을 `dist/` 에 생성 |
-| `task release:video` | Linux 기본 비디오 아카이브와 호환용 `_video` 아카이브 생성 |
 | `task install` | `~/.local/bin` 에 설치 (Unix 전용) |
 | `task clean` | 빌드 결과물 삭제 |
 
-릴리스의 기본 Linux 아카이브는 비디오 재생을 포함하며, `tdraw_linux_<arch>.tar.gz` 이름으로 제공된다. `task release`가 생성하는 순수 Go Linux 대체 아카이브에는 `_plain`이 붙는다. macOS와 Windows 릴리스는 순수 Go 빌드다.
+Linux, macOS, Windows 릴리스는 모두 순수 Go로 빌드한다.
 
 ```text
 tdraw_linux_amd64.tar.gz
 tdraw_linux_amd64.tar.gz.sha256
 tdraw_linux_arm64.tar.gz
 tdraw_linux_arm64.tar.gz.sha256
-tdraw_plain_linux_amd64.tar.gz
-tdraw_plain_linux_amd64.tar.gz.sha256
-tdraw_plain_linux_arm64.tar.gz
-tdraw_plain_linux_arm64.tar.gz.sha256
 tdraw_darwin_amd64.tar.gz
 tdraw_darwin_amd64.tar.gz.sha256
 tdraw_darwin_arm64.tar.gz
@@ -57,7 +47,7 @@ tdraw_windows_amd64.zip
 tdraw_windows_amd64.zip.sha256
 ```
 
-GitHub Actions 릴리스는 비디오 포함 Linux 기본 아카이브와 순수 Go 대체 아카이브를 함께 만든다. 수동으로 생성할 때는 `task release`와 Linux에서 `task release:video`를 실행한 뒤 `dist/`의 아카이브 및 체크섬 파일을 GitHub Release에 업로드하면 PPM으로 설치할 수 있다.
+GitHub Actions에서 릴리스 아카이브를 생성한다. 수동으로 생성할 때는 `task release`를 실행한 뒤 `dist/`의 아카이브 및 체크섬 파일을 GitHub Release에 업로드하면 PPM으로 설치할 수 있다.
 
 ## CLI 사용법
 
@@ -75,7 +65,7 @@ CLI는 [wcli](https://github.com/wkqco33/wcli) 프레임워크로 구현되어 �
 
 | 옵션 | 기본값 | 설명 |
 | ---- | ------ | ---- |
-| `-w`, `--width int` | 터미널 너비 | 출력 너비 (열 수) |
+| `-w`, `--width int` | 자동 | 출력 너비 (열 수). `0`이면 터미널 너비와 높이에 맞춤 |
 | `-c`, `--color string` | `truecolor` | 컬러 모드: `truecolor` \| `256` \| `gray` |
 | `--no-color` | - | 컬러 출력 비활성화 (`gray` 모드 적용, `NO_COLOR` 환경변수 지원) |
 | `-q`, `--quiet` | - | 진행률 및 메타데이터 출력 억제 |
@@ -83,6 +73,9 @@ CLI는 [wcli](https://github.com/wkqco33/wcli) 프레임워크로 구현되어 �
 | `-V`, `--verbose` | - | 상세 진단 로그 출력 (stderr) |
 | `--version` | - | 버전 출력 |
 | `-h`, `--help` | - | 도움말 출력 |
+
+너비를 지정하지 않으면 메타데이터와 프롬프트 여백을 남겨 이미지와 GIF를 터미널 안에 맞춘다.
+파일이나 파이프로 출력할 때는 기본 80열을 사용한다. `--width`나 설정의 `width`로 크기를 지정할 수 있다.
 
 ### AI 이미지 질의
 
@@ -170,8 +163,9 @@ tdraw find ./photos "고양이" --limit 10
 tdraw find ./photos "영수증" --json
 ```
 
-인덱스 생성 시 각 이미지가 Ollama로 전송되며, 생성된 설명과 포맷·크기만 JSON으로
-저장된다. 검색 단계에서는 모델을 호출하지 않고 로컬 인덱스만 사용한다. 출력 위치는
+처음 인덱스를 만들 때는 각 이미지를 Ollama로 전송한다. 같은 경로와 모델, 서버 설정으로
+다시 실행하면 파일 내용이 바뀐 이미지와 새 이미지만 분석한다. 재생성에 실패하면 기존 인덱스를 사용할 수 있다.
+검색 단계에서는 모델을 호출하지 않고 로컬 인덱스만 사용한다. 출력 위치는
 `tdraw index ./photos --output /path/to/index.json`, 검색 인덱스는
 `tdraw find ./photos "검색어" --index /path/to/index.json`으로 변경할 수 있다.
 
@@ -202,14 +196,13 @@ tdraw config set color 256
 
 | 설정 키 | 기본값 | 설명 |
 | ------- | ------ | ---- |
-| `width` | `0` (자동) | 기본 출력 너비 (열 수, 0이면 터미널 너비 자동 감지) |
+| `width` | `0` (자동) | 기본 출력 너비 (열 수, 0이면 터미널 너비와 높이에 맞춤) |
 | `color` | `truecolor` | 기본 컬러 모드 (`truecolor` \| `256` \| `gray`) |
 | `no_meta` | `false` | 상단 메타데이터 정보 박스 출력 생략 여부 |
 | `quiet` | `false` | 진행률 및 보조 메시지 억제 여부 |
 | `ai.model` | `llava` | 기본 Ollama Vision 모델 |
 | `ai.ollama_url` | `http://localhost:11434/v1` | 기본 Ollama OpenAI 호환 API 주소 |
 | `find.limit` | `20` | `find` 명령의 기본 최대 검색 결과 수 |
-| `play.loop` | `false` | `play` 명령의 비디오 반복 재생 기본값 |
 
 ### 예시
 
@@ -232,60 +225,6 @@ tdraw --color 256 photo.jpg
 # GIF 애니메이션 재생 (Ctrl+C로 종료)
 tdraw anim.gif
 ```
-
-### 비디오 재생
-
-MP4, MKV, AVI, WebM 등 [FFmpeg](https://ffmpeg.org)이 지원하는 비디오 파일을
-터미널에서 실시간 재생한다. 디코딩은 [tcamviewer](https://github.com/wkqco33/tcamviewer)
-라이브러리(FFmpeg 기반 C++ 코어)가 담당한다. 오디오는 출력되지 않는다.
-
-```bash
-tdraw play video.mp4
-
-# 스트림 끝에서 처음부터 반복 재생
-tdraw play --loop video.mp4
-
-# 너비 60열, 256색 모드
-tdraw play -w 60 --color 256 video.mp4
-```
-
-비디오 재생은 CGO 및 FFmpeg 라이브러리가 필요하다. **Linux 기본 빌드와 기본 릴리스 바이너리는 비디오 재생을 포함한다.** 기본 Linux 빌드에는 tcamviewer 코어 라이브러리와 FFmpeg 개발 라이브러리가 필요하며, 실행 시 FFmpeg 6+ 런타임이 필요하다. macOS/Windows 및 `go install` 바이너리는 순수 Go 빌드로 비디오 기능이 제외된다.
-
-Linux에서 순수 Go 바이너리가 필요한 경우 `task build:plain` 또는 `tdraw_plain_linux_*.tar.gz` 아카이브를 사용한다. 비디오 재생 빌드는 Go 바인딩을 `go.mod`에 선언된 `github.com/wkqco33/tcamviewer` 모듈에서 가져오며, 별도 `go.work` 로컬 모듈 연결은 사용하지 않는다. 다만 CGo가 링크할 네이티브 `libtcamviewer` 코어와 FFmpeg 개발 라이브러리는 필요하다. 코어 라이브러리 위치는 `TCAMVIEWER_LIB_DIR`로 지정할 수 있으며 기본값은 `../tcamviewer/build`이다. `task build`는 Linux에서 이를 사용하고, `task build:video`는 비디오 포함 빌드를 명시적으로 실행한다.
-
-```bash
-# 1. 네이티브 코어 소스 체크아웃 및 빌드 (시스템 FFmpeg 개발 라이브러리 사용)
-# Go 바인딩은 go.mod의 github.com/wkqco33/tcamviewer v0.2.1을 사용한다.
-git clone https://github.com/wkqco33/tcamviewer ../tcamviewer
-cd ../tcamviewer
-git checkout 6706e9547364949a14ffd7070f69e00d37e3e250
-git submodule update --init third_party/wcppcli
-task build:core
-
-# 2. Go 모듈을 사용해 비디오 재생 포함 tdraw 빌드
-cd ../tdraw && TCAMVIEWER_LIB_DIR=../tcamviewer/build task build:video
-```
-
-코어는 반드시 빌드 머신에 설치된 FFmpeg 개발 라이브러리로 빌드한다(6.1 이상, 소스에 버전 가드가 있어 FFmpeg 6/7/8 모두 지원). 다른 FFmpeg 메이저로 빌드된 `libtcamviewer.so`를 그대로 쓰면 링크는 되지만 실행 시 `libavcodec.so.XX`를 찾지 못해 `tdraw play`가 실패한다. `task build:video`는 이 불일치를 미리 감지해 재빌드 명령을 안내한다.
-
-#### 낮은 OS용 자체 포함 빌드
-
-동적 FFmpeg를 링크하면 `libavcodec.so` 메이저가 배포판마다 달라지고(20.04/22.04=58, 24.04=60) 24.04에서 빌드하면 glibc 2.38 이상이 필요해, 한 바이너리로 여러 배포판을 지원할 수 없다. `task build:video:portable`은 Ubuntu 20.04 컨테이너 안에서 정적 FFmpeg와 코어를 빌드해 FFmpeg 런타임 의존이 없는 단일 바이너리를 만든다.
-
-```bash
-# Docker 필요. 결과물: dist/portable/tdraw (+ tdraw.sha256)
-task build:video:portable
-
-# tcamviewer 클론 위치를 직접 지정할 때
-TCAMVIEWER_DIR=/path/to/tcamviewer task build:video:portable
-```
-
-- 베이스라인: glibc 2.29 심볼까지만 사용하므로 Ubuntu 20.04+, Debian 11+ 등에서 동작한다.
-- 런타임 의존: `libc`, `libstdc++`, `libm`, `libgcc_s` 정도만 필요하고 FFmpeg 설치가 필요 없다.
-- 포함 코덱: H.264/HEVC/MPEG-2/MPEG-4/VP8/VP9/AV1/Theora/WMV/prores/FFV1 등과 MP4/MKV/AVI/MPEG-TS/FLV/WebM 디멀서. RTSP는 TLS 없이 지원하고 `/dev/video`(v4l2) 캡처는 지원하지 않는다.
-- 컨테이너 이미지와 FFmpeg·Go 모듈 캐시는 Docker 볼륨(`tdraw-portable-ffmpeg`, `tdraw-portable-gomod`)에 남아 재빌드가 빠르다. 베이스 OS를 바꾸려면 `docker/portable.Dockerfile`의 `UBUNTU_TAG` 인자를 조정한다.
-
-비디오 재생이 빠진 기본 바이너리에서 `tdraw play` 실행 시 안내 메시지가 출력된다.
 
 ### 셸 자동 완성
 
@@ -401,7 +340,7 @@ scale  = min(scaleW, scaleH)   ← 이미지가 넘치지 않도록 작은 배�
 ```
 
 - half-block 렌더링 요구사항에 맞게 출력 높이를 항상 **짝수**로 강제
-- 축소·확대 모두 **Bilinear Interpolation**으로 처리해 계단 현상 최소화
+- 리사이즈는 bilinear 보간을 사용한다. 큰 RGBA 이미지를 많이 축소할 때는 먼저 픽셀 영역을 평균 내 세부 정보가 출력에 반영되도록 한다.
 
 ### 컬러 모드 구현
 

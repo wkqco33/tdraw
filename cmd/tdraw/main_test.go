@@ -8,6 +8,48 @@ import (
 	"github.com/wkqco33/tdraw/render"
 )
 
+func TestImageTargetSize(t *testing.T) {
+	tests := []struct {
+		name              string
+		width, cols, rows int
+		tty, meta         bool
+		wantW, wantH      int
+	}{
+		{"wide terminal with metadata", 0, 240, 30, true, true, 239, 44},
+		{"wide terminal without metadata", 0, 240, 30, true, false, 239, 56},
+		{"small terminal", 0, 1, 2, true, true, 1, 2},
+		{"configured or explicit width", 140, 80, 24, true, true, 140, 560},
+		{"redirected output", 0, 80, 24, false, false, 80, 320},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w, h := imageTargetSize(tt.width, tt.cols, tt.rows, tt.tty, tt.meta)
+			if w != tt.wantW || h != tt.wantH {
+				t.Fatalf("imageTargetSize = %dx%d, want %dx%d", w, h, tt.wantW, tt.wantH)
+			}
+		})
+	}
+}
+
+func TestImageMetadataFits(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		cols, rows int
+		want       bool
+	}{
+		{"photo.png", 40, 12, true},
+		{"길어서터미널너비를넘어가는이미지파일이름입니다.png", 40, 12, false},
+		{"an-image-name-that-would-wrap-the-metadata-box.png", 40, 12, false},
+		{"two\nlines.gif", 80, 24, false},
+		{"photo.png", 36, 12, false},
+		{"photo.png", 80, 8, false},
+	} {
+		if got := imageMetadataFits(tt.name, tt.cols, tt.rows); got != tt.want {
+			t.Errorf("imageMetadataFits(%q, %d, %d) = %v, want %v", tt.name, tt.cols, tt.rows, got, tt.want)
+		}
+	}
+}
+
 func TestValidateImageInputsRejectsInteractiveStdin(t *testing.T) {
 	err := validateImageInputs([]string{"-"}, true)
 	if err == nil || !errors.Is(err, errUsage) {
@@ -106,16 +148,6 @@ func TestSubcommandUsageErrors(t *testing.T) {
 		t.Errorf("expected errUsage for find without args, got %v", err)
 	}
 
-	// Play without args
-	var loop bool
-	var width int
-	var color string
-	playCmd := newPlayCommand(&loop, &width, &color)
-	err = playCmd.Execute([]string{})
-	if err == nil || !errors.Is(err, errUsage) {
-		t.Errorf("expected errUsage for play without args, got %v", err)
-	}
-
 	// Config without args
 	configCmd := newConfigCommand()
 	err = configCmd.Execute([]string{})
@@ -194,16 +226,5 @@ func TestConfigSubcommands(t *testing.T) {
 	getCmd2 := newConfigGetCommand()
 	if err := getCmd2.Execute([]string{"nonexistent.key"}); err == nil || !errors.Is(err, errFailed) {
 		t.Fatalf("expected errFailed for invalid key get, got %v", err)
-	}
-}
-
-func TestPlayCommandExecution(t *testing.T) {
-	var loop bool
-	var width int
-	var color string
-	playCmd := newPlayCommand(&loop, &width, &color)
-	err := playCmd.Execute([]string{"dummy.mp4"})
-	if err == nil || !errors.Is(err, errFailed) {
-		t.Errorf("expected errFailed for play execution on non-existent/unsupported video, got %v", err)
 	}
 }

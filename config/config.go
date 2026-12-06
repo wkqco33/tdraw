@@ -19,7 +19,6 @@ type Config struct {
 	Quiet  bool       `json:"quiet"`
 	AI     AIConfig   `json:"ai"`
 	Find   FindConfig `json:"find"`
-	Play   PlayConfig `json:"play"`
 }
 
 // AIConfig는 Ollama Vision 등 AI 기능 관련 설정을 나타낸다.
@@ -31,11 +30,6 @@ type AIConfig struct {
 // FindConfig는 로컬 이미지 검색 관련 설정을 나타낸다.
 type FindConfig struct {
 	Limit int `json:"limit"`
-}
-
-// PlayConfig는 비디오 재생 관련 설정을 나타낸다.
-type PlayConfig struct {
-	Loop bool `json:"loop"`
 }
 
 // DefaultConfig는 권장 기본 설정값을 반환한다.
@@ -51,9 +45,6 @@ func DefaultConfig() Config {
 		},
 		Find: FindConfig{
 			Limit: 20,
-		},
-		Play: PlayConfig{
-			Loop: false,
 		},
 	}
 }
@@ -141,8 +132,6 @@ func (c Config) Get(key string) (string, error) {
 		return c.AI.OllamaURL, nil
 	case "find.limit", "find_limit", "limit":
 		return strconv.Itoa(c.Find.Limit), nil
-	case "play.loop", "play_loop", "loop":
-		return strconv.FormatBool(c.Play.Loop), nil
 	default:
 		return "", fmt.Errorf("알 수 없는 설정 키: %q", key)
 	}
@@ -193,12 +182,6 @@ func (c *Config) Set(key, val string) error {
 			return fmt.Errorf("find.limit은 1 이상의 정수여야 합니다 (입력값: %q)", val)
 		}
 		c.Find.Limit = n
-	case "play.loop", "play_loop", "loop":
-		b, err := parseBool(val)
-		if err != nil {
-			return fmt.Errorf("play.loop는 true 또는 false여야 합니다 (입력값: %q)", val)
-		}
-		c.Play.Loop = b
 	default:
 		return fmt.Errorf("알 수 없는 설정 키: %q", key)
 	}
