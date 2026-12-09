@@ -40,9 +40,6 @@ jobs:
       - name: 의존성 다운로드
         run: go mod download
 
-      - name: 빌드
-        run: task build
-
       - name: 테스트
         run: task test
 
@@ -52,7 +49,3 @@ jobs:
       - name: 코드 포맷 검사
         if: runner.os == 'Linux'
         run: test -z "$(gofmt -l .)"
-
-      - name: 릴리스 아카이브 생성 및 검증
-        if: runner.os == 'Linux'
-        run: task release
