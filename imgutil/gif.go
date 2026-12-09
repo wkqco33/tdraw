@@ -68,6 +68,17 @@ func LoadGIFReader(r io.Reader) (*GIFAnim, error) {
 	return loadGIFReader(context.Background(), r, 0, 0)
 }
 
+// LoadResizedGIFReader loads GIF frames from r and scales each composited
+// canvas into the target dimensions as it is produced, observing ctx cancellation.
+func LoadResizedGIFReader(ctx context.Context, r io.Reader, targetW, targetH int) (*GIFAnim, error) {
+	if targetW <= 0 || targetH <= 0 {
+		return nil, fmt.Errorf("GIF 출력 크기는 양수여야 합니다: %d x %d", targetW, targetH)
+	}
+	return runWithContext(ctx, func() (*GIFAnim, error) {
+		return loadGIFReader(ctx, r, targetW, targetH)
+	})
+}
+
 func loadGIFReader(ctx context.Context, r io.Reader, targetW, targetH int) (*GIFAnim, error) {
 	g, err := gif.DecodeAll(r)
 	if err != nil {

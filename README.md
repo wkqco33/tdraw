@@ -57,7 +57,14 @@ tdraw [옵션] <이미지파일> [이미지파일...]
 # 표준 입력(stdin)에서 이미지 읽기
 cat photo.jpg | tdraw -
 curl -sL https://example.com/sample.png | tdraw -
+
+# SSH 원격 호스트 이미지 바로 보기 (로봇에 tdraw 미설치 시 유용)
+tdraw robot:/maps/office.pgm
+tdraw ubuntu@192.168.0.10:~/maps/floor1.png
+tdraw ssh://ubuntu@robot:2222/maps/demo.gif
 ```
+
+SSH 원격 조회는 시스템 `ssh` CLI를 사용하므로 `~/.ssh/config`의 호스트 별칭, `ProxyJump`, `ssh-agent`를 그대로 활용합니다. 비대화형 모드(`BatchMode=yes`)로 동작하므로 SSH 키 인증 또는 `ssh-agent`가 설정되어 있어야 합니다. 로컬에 동일 이름의 파일이 존재하면 로컬 파일을 우선합니다.
 
 ### 옵션
 
@@ -71,6 +78,7 @@ CLI는 [wcli](https://github.com/wkqco33/wcli) 프레임워크로 구현되어 �
 | `-q`, `--quiet` | - | 진행률 및 메타데이터 출력 억제 |
 | `--no-meta` | - | 상단 메타데이터 정보 박스 출력 생략 (비TTY 리다이렉션 시 자동 생략) |
 | `-V`, `--verbose` | - | 상세 진단 로그 출력 (stderr) |
+| `--ssh-timeout int` | `10` | SSH 원격 연결 제한 시간 (초) |
 | `--version` | - | 버전 출력 |
 | `-h`, `--help` | - | 도움말 출력 |
 
@@ -203,6 +211,7 @@ tdraw config set color 256
 | `ai.model` | `llava` | 기본 Ollama Vision 모델 |
 | `ai.ollama_url` | `http://localhost:11434/v1` | 기본 Ollama OpenAI 호환 API 주소 |
 | `find.limit` | `20` | `find` 명령의 기본 최대 검색 결과 수 |
+| `ssh.timeout` | `10` | SSH 원격 연결 기본 제한 시간 (초) |
 
 ### 예시
 

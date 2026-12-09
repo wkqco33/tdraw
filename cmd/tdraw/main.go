@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/wkqco33/tdraw/config"
 	"github.com/wkqco33/tdraw/imgindex"
 	"github.com/wkqco33/tdraw/imgutil"
+	"github.com/wkqco33/tdraw/remote"
 	"github.com/wkqco33/tdraw/render"
 	"github.com/wkqco33/tdraw/vision"
 )
@@ -50,6 +52,7 @@ func main() {
 		quiet      bool
 		noMeta     bool
 		verbose    bool
+		sshTimeout int
 		askModel   string
 		ollamaURL  string
 		jsonOut    bool
@@ -79,11 +82,15 @@ func main() {
 	if os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
 		defaultColor = "gray"
 	}
+	defaultSSHTimeout := cfg.SSH.Timeout
+	if defaultSSHTimeout <= 0 {
+		defaultSSHTimeout = 10
+	}
 
 	root := &wcli.Command{
 		Use:     "tdraw [옵션] <이미지파일>...",
 		Short:   "이미지를 터미널에 렌더링하는 CLI",
-		Long:    "JPEG, PNG, GIF, WebP, BMP, PGM(PPM/PBM) 이미지를 터미널에 컬러로 출력한다.\nGIF는 애니메이션으로 무한 반복 재생하며 Ctrl+C로 종료한다.\n이미지 경로에 '-'를 지정하면 표준 입력(stdin)에서 이미지를 읽는다.",
+		Long:    "JPEG, PNG, GIF, WebP, BMP, PGM(PPM/PBM) 이미지를 터미널에 컬러로 출력한다.\nGIF는 애니메이션으로 무한 반복 재생하며 Ctrl+C로 종료한다.\n이미지 경로에 '-'를 지정하면 표준 입력(stdin)에서 이미지를 읽는다.\nSSH 원격 경로(host:/path 또는 ssh://[user@]host[:port]/path)를 지정하면 원격 이미지를 스트리밍으로 출력한다.",
 		Version: "tdraw " + version,
 		// 파일별 에러는 직접 출력하므로 wcli의 자동 에러 출력을 끈다.
 		SilenceErrors: true,
@@ -95,7 +102,7 @@ func main() {
 				noMeta = true
 			}
 			setupLogger(verbose)
-			return run(ctx, width, colorMode, noMeta, quiet)
+			return run(ctx, width, colorMode, noMeta, quiet, sshTimeout)
 		},
 	}
 
@@ -105,7 +112,9 @@ func main() {
 	root.Flags().BoolVar(&quiet, "quiet", "q", cfg.Quiet, "진행률 및 보조 메시지 억제")
 	root.Flags().BoolVar(&noMeta, "no-meta", "", cfg.NoMeta, "메타데이터 정보 박스 출력 생략")
 	root.Flags().BoolVar(&verbose, "verbose", "V", false, "상세 진단 로그 출력 (stderr)")
+	root.Flags().IntVar(&sshTimeout, "ssh-timeout", "", defaultSSHTimeout, "SSH 연결 제한 시간 (초)")
 	root.Flags().SetValidation("color", validateColorMode)
+	root.Flags().SetValidation("ssh-timeout", validateSSHTimeout)
 
 	root.AddCommand(wcli.NewCompletionCommand(root))
 	root.AddCommand(newConfigCommand())
@@ -512,7 +521,46 @@ func newConfigSetCommand() *wcli.Command {
 	}
 }
 
-func run(ctx *wcli.Context, width int, colorMode string, noMeta, quiet bool) error {
+type imageSource struct {
+	raw      string
+	isRemote bool
+	target   remote.Target
+}
+
+func parseImageSource(arg string) (imageSource, error) {
+	target, isRemote, err := remote.ParseTarget(arg)
+	if err != nil {
+		return imageSource{}, err
+	}
+	return imageSource{
+		raw:      arg,
+		isRemote: isRemote,
+		target:   target,
+	}, nil
+}
+
+func (s imageSource) displayName() string {
+	if s.raw == "-" {
+		return "stdin"
+	}
+	if s.isRemote {
+		return s.target.DisplayName()
+	}
+	return filepath.Base(s.raw)
+}
+
+func (s imageSource) ext() string {
+	if s.isRemote {
+		return s.target.Ext()
+	}
+	return filepath.Ext(s.raw)
+}
+
+func (s imageSource) isGIF() bool {
+	return strings.ToLower(s.ext()) == ".gif"
+}
+
+func run(ctx *wcli.Context, width int, colorMode string, noMeta, quiet bool, sshTimeout int) error {
 	args := ctx.Args
 	if len(args) == 0 {
 		rich.Fprintln(os.Stderr, "[red]이미지 파일을 지정하세요 (도움말: tdraw -h)[/red]")
@@ -524,10 +572,13 @@ func run(ctx *wcli.Context, width int, colorMode string, noMeta, quiet bool) err
 	}
 
 	mode := parseColorMode(colorMode)
+	fetcher := remote.NewSSHFetcher(remote.SSHOptions{
+		ConnectTimeout: time.Duration(sshTimeout) * time.Second,
+	})
 
 	logging.Debug("렌더링 시작: 파일 %d개, 컬러=%s", len(args), colorMode)
 
-	// Ctrl+C로 GIF 애니메이션 재생을 중단할 수 있도록 시그널 컨텍스트 사용
+	// Ctrl+C로 GIF 애니메이션 재생이나 원격 SSH 전송을 중단할 수 있도록 시그널 컨텍스트 사용
 	sigCtx, stop := signal.NotifyContext(ctx.Context, os.Interrupt)
 	defer stop()
 
@@ -536,22 +587,24 @@ func run(ctx *wcli.Context, width int, colorMode string, noMeta, quiet bool) err
 		if i > 0 {
 			fmt.Println()
 		}
+		src, err := parseImageSource(path)
+		if err != nil {
+			rich.Fprintln(os.Stderr, "[red]오류 (%s): %s[/red]", path, err.Error())
+			failed = true
+			continue
+		}
 		cols, rows := render.TermSize()
 		tty := isTTY(os.Stdout)
 		showMeta := !noMeta && tty
 		if width <= 0 && showMeta {
-			showMeta = imageMetadataFits(path, cols, rows)
+			showMeta = imageMetadataFits(src.displayName(), cols, rows)
 		}
 		targetW, targetH := imageTargetSize(width, cols, rows, tty, showMeta)
-		if err := showImage(sigCtx, path, targetW, targetH, mode, !showMeta, quiet); err != nil {
+		if err := showImage(sigCtx, src, fetcher, targetW, targetH, mode, !showMeta, quiet); err != nil {
 			if sigCtx.Err() != nil {
 				return errInterrupted
 			}
-			displayName := filepath.Base(path)
-			if path == "-" {
-				displayName = "stdin"
-			}
-			rich.Fprintln(os.Stderr, "[red]오류 (%s): %s[/red]", displayName, err.Error())
+			rich.Fprintln(os.Stderr, "[red]오류 (%s): %s[/red]", src.displayName(), err.Error())
 			failed = true
 		}
 		if sigCtx.Err() != nil {
@@ -603,26 +656,43 @@ func validateImageInputs(args []string, stdinIsTTY bool) error {
 	return nil
 }
 
-func showImage(ctx context.Context, path string, targetW, targetH int, mode render.ColorMode, noMeta, quiet bool) error {
+func showImage(ctx context.Context, src imageSource, fetcher remote.Fetcher, targetW, targetH int, mode render.ColorMode, noMeta, quiet bool) error {
 	// GIF는 애니메이션으로 재생 (파일 확장자가 .gif인 경우)
-	if strings.ToLower(filepath.Ext(path)) == ".gif" {
-		return showGIF(ctx, path, targetW, targetH, mode, noMeta, quiet)
+	if src.isGIF() {
+		return showGIF(ctx, src, fetcher, targetW, targetH, mode, noMeta, quiet)
 	}
 
-	name := filepath.Base(path)
-	if path == "-" {
-		name = "stdin"
-	}
+	name := src.displayName()
 
 	// 진행 표시는 stderr로 출력해 stdout(이미지) 파이프를 오염시키지 않는다.
 	useSpinner := !quiet && isTTY(os.Stderr) && os.Getenv("TERM") != "dumb" && os.Getenv("NO_COLOR") == ""
 	var sp *rich.Spinner
 	if useSpinner {
 		sp = rich.NewSpinner(os.Stderr)
-		sp.Start("이미지 로딩 중")
+		if src.isRemote {
+			sp.Start(fmt.Sprintf("원격 이미지 가져오는 중 (%s)", src.target.Host))
+		} else {
+			sp.Start("이미지 로딩 중")
+		}
 	}
 	t0 := time.Now()
-	info, err := imgutil.LoadContext(ctx, path)
+	var (
+		info *imgutil.ImageInfo
+		err  error
+	)
+	if src.isRemote {
+		stream, openErr := fetcher.Open(ctx, src.target)
+		if openErr != nil {
+			if sp != nil {
+				sp.Stop("")
+			}
+			return openErr
+		}
+		defer stream.Close()
+		info, err = imgutil.LoadReaderContext(ctx, stream, name)
+	} else {
+		info, err = imgutil.LoadContext(ctx, src.raw)
+	}
 	if err != nil {
 		if sp != nil {
 			sp.Stop("")
@@ -648,7 +718,11 @@ func showImage(ctx context.Context, path string, targetW, targetH int, mode rend
 
 	// 메타 박스는 stdout이 TTY이고 no-meta가 아닐 때만 출력
 	if !noMeta && isTTY(os.Stdout) {
-		printMetaBox("📄 "+name, "cyan",
+		icon := "📄 "
+		if src.isRemote {
+			icon = "🌐 "
+		}
+		printMetaBox(icon+name, "cyan",
 			info.Format, info.Width, info.Height, rb.Dx(), rb.Dy()/2, -1)
 	}
 
@@ -656,15 +730,35 @@ func showImage(ctx context.Context, path string, targetW, targetH int, mode rend
 	return nil
 }
 
-func showGIF(ctx context.Context, path string, targetW, targetH int, mode render.ColorMode, noMeta, quiet bool) error {
+func showGIF(ctx context.Context, src imageSource, fetcher remote.Fetcher, targetW, targetH int, mode render.ColorMode, noMeta, quiet bool) error {
 	useSpinner := !quiet && isTTY(os.Stderr) && os.Getenv("TERM") != "dumb" && os.Getenv("NO_COLOR") == ""
 	var sp *rich.Spinner
 	if useSpinner {
 		sp = rich.NewSpinner(os.Stderr)
-		sp.Start("GIF 준비 중")
+		if src.isRemote {
+			sp.Start(fmt.Sprintf("원격 GIF 가져오는 중 (%s)", src.target.Host))
+		} else {
+			sp.Start("GIF 준비 중")
+		}
 	}
 	start := time.Now()
-	anim, err := imgutil.LoadResizedGIF(ctx, path, targetW, targetH)
+	var (
+		anim *imgutil.GIFAnim
+		err  error
+	)
+	if src.isRemote {
+		stream, openErr := fetcher.Open(ctx, src.target)
+		if openErr != nil {
+			if sp != nil {
+				sp.Stop("")
+			}
+			return openErr
+		}
+		defer stream.Close()
+		anim, err = imgutil.LoadResizedGIFReader(ctx, stream, targetW, targetH)
+	} else {
+		anim, err = imgutil.LoadResizedGIF(ctx, src.raw, targetW, targetH)
+	}
 	if sp != nil {
 		sp.Stop("")
 	}
@@ -673,7 +767,7 @@ func showGIF(ctx context.Context, path string, targetW, targetH int, mode render
 	}
 
 	rb := anim.Frames[0].Bounds()
-	name := filepath.Base(path)
+	name := src.displayName()
 	logging.Debug("%s GIF 준비: 원본=%dx%d 출력=%dx%d 프레임=%d (%v)",
 		name, anim.Width, anim.Height, rb.Dx(), rb.Dy(), len(anim.Frames), time.Since(start))
 
@@ -761,4 +855,12 @@ func validateColorMode(val string) error {
 	default:
 		return fmt.Errorf("컬러 모드는 truecolor | 256 | gray 중 하나여야 합니다 (입력값: %q)", val)
 	}
+}
+
+func validateSSHTimeout(val string) error {
+	n, err := strconv.Atoi(val)
+	if err != nil || n <= 0 {
+		return fmt.Errorf("ssh-timeout은 1 이상의 정수(초)여야 합니다 (입력값: %q)", val)
+	}
+	return nil
 }

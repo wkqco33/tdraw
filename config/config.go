@@ -19,6 +19,7 @@ type Config struct {
 	Quiet  bool       `json:"quiet"`
 	AI     AIConfig   `json:"ai"`
 	Find   FindConfig `json:"find"`
+	SSH    SSHConfig  `json:"ssh"`
 }
 
 // AIConfig는 Ollama Vision 등 AI 기능 관련 설정을 나타낸다.
@@ -30,6 +31,11 @@ type AIConfig struct {
 // FindConfig는 로컬 이미지 검색 관련 설정을 나타낸다.
 type FindConfig struct {
 	Limit int `json:"limit"`
+}
+
+// SSHConfig는 원격 SSH 이미지 조회 관련 설정을 나타낸다.
+type SSHConfig struct {
+	Timeout int `json:"timeout"`
 }
 
 // DefaultConfig는 권장 기본 설정값을 반환한다.
@@ -45,6 +51,9 @@ func DefaultConfig() Config {
 		},
 		Find: FindConfig{
 			Limit: 20,
+		},
+		SSH: SSHConfig{
+			Timeout: 10,
 		},
 	}
 }
@@ -132,6 +141,8 @@ func (c Config) Get(key string) (string, error) {
 		return c.AI.OllamaURL, nil
 	case "find.limit", "find_limit", "limit":
 		return strconv.Itoa(c.Find.Limit), nil
+	case "ssh.timeout", "ssh_timeout":
+		return strconv.Itoa(c.SSH.Timeout), nil
 	default:
 		return "", fmt.Errorf("알 수 없는 설정 키: %q", key)
 	}
@@ -182,6 +193,12 @@ func (c *Config) Set(key, val string) error {
 			return fmt.Errorf("find.limit은 1 이상의 정수여야 합니다 (입력값: %q)", val)
 		}
 		c.Find.Limit = n
+	case "ssh.timeout", "ssh_timeout":
+		n, err := strconv.Atoi(val)
+		if err != nil || n <= 0 {
+			return fmt.Errorf("ssh.timeout은 1 이상의 정수여야 합니다 (입력값: %q)", val)
+		}
+		c.SSH.Timeout = n
 	default:
 		return fmt.Errorf("알 수 없는 설정 키: %q", key)
 	}

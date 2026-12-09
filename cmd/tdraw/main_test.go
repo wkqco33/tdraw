@@ -1,10 +1,18 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"image"
+	"image/color"
+	"image/gif"
+	"image/png"
+	"io"
 	"path/filepath"
 	"testing"
 
+	"github.com/wkqco33/tdraw/remote"
 	"github.com/wkqco33/tdraw/render"
 )
 
@@ -226,5 +234,148 @@ func TestConfigSubcommands(t *testing.T) {
 	getCmd2 := newConfigGetCommand()
 	if err := getCmd2.Execute([]string{"nonexistent.key"}); err == nil || !errors.Is(err, errFailed) {
 		t.Fatalf("expected errFailed for invalid key get, got %v", err)
+	}
+}
+
+type mockRemoteFetcher struct {
+	data   []byte
+	err    error
+	opened []remote.Target
+	closed bool
+}
+
+type trackingReadCloser struct {
+	*bytes.Reader
+	onClose func()
+}
+
+func (t *trackingReadCloser) Close() error {
+	if t.onClose != nil {
+		t.onClose()
+	}
+	return nil
+}
+
+func (m *mockRemoteFetcher) Open(_ context.Context, target remote.Target) (io.ReadCloser, error) {
+	m.opened = append(m.opened, target)
+	if m.err != nil {
+		return nil, m.err
+	}
+	return &trackingReadCloser{
+		Reader:  bytes.NewReader(m.data),
+		onClose: func() { m.closed = true },
+	}, nil
+}
+
+func TestParseImageSource(t *testing.T) {
+	localSrc, err := parseImageSource("photo.png")
+	if err != nil {
+		t.Fatalf("parseImageSource(local) failed: %v", err)
+	}
+	if localSrc.isRemote || localSrc.displayName() != "photo.png" || localSrc.isGIF() {
+		t.Fatalf("unexpected local source: %+v", localSrc)
+	}
+
+	stdinSrc, err := parseImageSource("-")
+	if err != nil {
+		t.Fatalf("parseImageSource(stdin) failed: %v", err)
+	}
+	if stdinSrc.isRemote || stdinSrc.displayName() != "stdin" || stdinSrc.isGIF() {
+		t.Fatalf("unexpected stdin source: %+v", stdinSrc)
+	}
+
+	remoteSrc, err := parseImageSource("robot:/maps/office.pgm")
+	if err != nil {
+		t.Fatalf("parseImageSource(remote) failed: %v", err)
+	}
+	if !remoteSrc.isRemote || remoteSrc.displayName() != "robot:office.pgm" || remoteSrc.isGIF() {
+		t.Fatalf("unexpected remote source: %+v", remoteSrc)
+	}
+
+	remoteGIF, err := parseImageSource("ssh://ubuntu@robot:2222/~/demo.GIF")
+	if err != nil {
+		t.Fatalf("parseImageSource(remote gif) failed: %v", err)
+	}
+	if !remoteGIF.isRemote || remoteGIF.displayName() != "robot:demo.GIF" || !remoteGIF.isGIF() {
+		t.Fatalf("unexpected remote gif source: %+v", remoteGIF)
+	}
+	if remoteGIF.target.Port != "2222" || remoteGIF.target.User != "ubuntu" || remoteGIF.target.Path != "~/demo.GIF" {
+		t.Fatalf("unexpected remote target fields: %+v", remoteGIF.target)
+	}
+
+	if _, err := parseImageSource("ssh:///missing-host.png"); err == nil {
+		t.Fatalf("expected error for invalid ssh URL")
+	}
+}
+
+func TestValidateSSHTimeout(t *testing.T) {
+	for _, v := range []string{"1", "10", "120"} {
+		if err := validateSSHTimeout(v); err != nil {
+			t.Errorf("validateSSHTimeout(%q) unexpected error: %v", v, err)
+		}
+	}
+	for _, v := range []string{"0", "-1", "abc", ""} {
+		if err := validateSSHTimeout(v); err == nil {
+			t.Errorf("validateSSHTimeout(%q) expected error, got nil", v)
+		}
+	}
+}
+
+func TestShowImageRemoteWithMockFetcher(t *testing.T) {
+	var pngBuf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	img.Set(0, 0, color.RGBA{R: 255, G: 0, B: 0, A: 255})
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+
+	src, err := parseImageSource("robot:/maps/office.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fetcher := &mockRemoteFetcher{data: pngBuf.Bytes()}
+	if err := showImage(context.Background(), src, fetcher, 4, 4, render.ColorGray, true, true); err != nil {
+		t.Fatalf("showImage(remote png) failed: %v", err)
+	}
+	if len(fetcher.opened) != 1 || fetcher.opened[0].Host != "robot" || fetcher.opened[0].Path != "/maps/office.png" {
+		t.Fatalf("unexpected opened targets: %+v", fetcher.opened)
+	}
+	if !fetcher.closed {
+		t.Fatalf("expected remote stream to be closed")
+	}
+
+	errFetcher := &mockRemoteFetcher{err: errors.New("connection refused")}
+	if err := showImage(context.Background(), src, errFetcher, 4, 4, render.ColorGray, true, true); err == nil {
+		t.Fatalf("expected error when remote fetcher fails")
+	}
+}
+
+func TestShowGIFRemoteWithMockFetcher(t *testing.T) {
+	palette := color.Palette{color.Black, color.White}
+	frame := image.NewPaletted(image.Rect(0, 0, 4, 4), palette)
+	var gifBuf bytes.Buffer
+	if err := gif.EncodeAll(&gifBuf, &gif.GIF{
+		Image: []*image.Paletted{frame},
+		Delay: []int{5},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	src, err := parseImageSource("robot:/tmp/anim.gif")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	fetcher := &mockRemoteFetcher{data: gifBuf.Bytes()}
+	err = showImage(ctx, src, fetcher, 4, 4, render.ColorGray, true, true)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled for canceled remote GIF, got %v", err)
+	}
+	if !fetcher.closed {
+		t.Fatalf("expected remote GIF stream to be closed")
 	}
 }

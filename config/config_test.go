@@ -30,6 +30,9 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.Find.Limit != 20 {
 		t.Errorf("expected Find.Limit 20, got %d", cfg.Find.Limit)
 	}
+	if cfg.SSH.Timeout != 10 {
+		t.Errorf("expected SSH.Timeout 10, got %d", cfg.SSH.Timeout)
+	}
 }
 
 func TestDefaultPath(t *testing.T) {
@@ -234,6 +237,23 @@ func TestGetAndSet(t *testing.T) {
 	}
 	if err := cfg.Set("find.limit", "0"); err == nil {
 		t.Errorf("expected error setting limit 0")
+	}
+
+	// ssh.timeout & aliases
+	if err := cfg.Set("ssh.timeout", "25"); err != nil {
+		t.Fatalf("Set ssh.timeout failed: %v", err)
+	}
+	if val, err := cfg.Get("ssh_timeout"); err != nil || val != "25" {
+		t.Errorf("Get ssh_timeout = %q, want '25'", val)
+	}
+	if err := cfg.Set("ssh.timeout", "0"); err == nil {
+		t.Errorf("expected error setting ssh.timeout 0")
+	}
+	if err := cfg.Set("ssh.timeout", "-5"); err == nil {
+		t.Errorf("expected error setting negative ssh.timeout")
+	}
+	if err := cfg.Set("ssh.timeout", "abc"); err == nil {
+		t.Errorf("expected error setting non-integer ssh.timeout")
 	}
 
 	// unknown key

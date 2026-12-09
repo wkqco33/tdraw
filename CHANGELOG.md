@@ -7,6 +7,14 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-09
+
+### Added
+
+- SSH 원격 호스트의 이미지와 GIF를 임시 파일 없이 스트리밍으로 바로 렌더링하는 기능(`tdraw host:/path`, `tdraw ssh://[user@]host[:port]/path`)을 추가했다.
+- `--ssh-timeout` 플래그와 `ssh.timeout` 설정 키(기본 10초)를 추가했다.
+- `imgutil.LoadResizedGIFReader` 스트림 기반 리사이즈 GIF 로더와 `remote` 패키지를 추가했다.
+
 ## [0.8.0] - 2026-12-06
 
 ### Changed
